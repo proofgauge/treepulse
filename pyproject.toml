@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "treepulse"
+version = "1.0.0"
+description = "Broadcast-grade animated hierarchical treemap and sunburst video renderer for data & documentary channels."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "proofgauge", email = "bot@proofgauge.invalid" }]
+keywords = ["treemap", "sunburst", "data-visualization", "video", "animation", "ffmpeg", "youtube"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Multimedia :: Graphics",
+  "Topic :: Multimedia :: Video",
+]
+dependencies = [
+  "pillow>=10.0.0",
+  "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.7.0",
+]
+
+[project.scripts]
+treepulse = "treepulse.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/proofgauge/treepulse"
+Repository = "https://github.com/proofgauge/treepulse"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/treepulse"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
