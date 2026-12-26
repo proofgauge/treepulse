@@ -114,3 +114,16 @@ Covered entry points include `export_png`, `export_gif`, `export_mp4`, `export_w
 ## Interrupted exports
 
 MP4 and WebM writers check frame dimensions and counts before publishing the output. A rendering exception or keyboard interrupt stops the encoder and leaves any existing export in place. Diagnostics go to a temporary file while frames are sent, so a full error pipe cannot block the render. Only the final 2 KiB are included in encoder errors. Allow space on the temporary volume for logs.
+
+### Encoder time limit
+
+The streaming FFmpeg writer allows 300 seconds for each frame write and
+another 300 seconds for the final flush and encoder exit. Rendering time
+between writes does not consume this allowance. If the encoder stops reading
+or fails to exit in time, the writer stops it and preserves the previous
+output. The error identifies the frame or finalization step.
+
+Set `TREEPULSE_ENCODER_TIMEOUT` to a positive number of seconds up to 86400
+before starting the process to change this limit. Slow storage and long
+finalization steps may need a larger allowance. This setting applies to
+the streaming writer only.
