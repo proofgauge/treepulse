@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+from treepulse._encoder import frame_pipe
 from treepulse._output import gif_delays, staged_output
 
 from .models import RenderConfig, TimeSeries
-from .render import render_frame, render_frames
+from .render import frame_counts, render_frame, render_frames
 
 
 def _require_ffmpeg() -> str:
@@ -108,25 +108,11 @@ def export_mp4(
             "+faststart",
             str(out),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdin is not None
-        try:
+        with frame_pipe(
+            cmd, (w, h), "RGBA", sum(frame_counts(ts, eff_cfg))
+        ) as send:
             for frame in render_frames(ts, eff_cfg):
-                proc.stdin.write(frame.convert("RGBA").tobytes())
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        stderr_bytes = proc.stderr.read() if proc.stderr else b""
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(
-                f"FFmpeg MP4 export failed (exit {rc}): {stderr_bytes.decode(errors='replace')}"
-            )
+                send(frame)
         return final
 
 
@@ -175,25 +161,11 @@ def export_webm(
             "0",
             str(out),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdin is not None
-        try:
+        with frame_pipe(
+            cmd, (w, h), "RGBA", sum(frame_counts(ts, eff_cfg))
+        ) as send:
             for frame in render_frames(ts, eff_cfg):
-                proc.stdin.write(frame.convert("RGBA").tobytes())
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        stderr_bytes = proc.stderr.read() if proc.stderr else b""
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(
-                f"FFmpeg WebM export failed (exit {rc}): {stderr_bytes.decode(errors='replace')}"
-            )
+                send(frame)
         return final
 
 
