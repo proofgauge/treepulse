@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+from treepulse._encoder import frame_pipe
+from treepulse._output import gif_delays, staged_output
+
 from .models import RenderConfig, TimeSeries
-from .render import render_frame, render_frames
+from .render import frame_counts, render_frame, render_frames
 
 
 def _require_ffmpeg() -> str:
@@ -28,11 +30,11 @@ def export_png(
     progress: float = 1.0,
 ) -> Path:
     """Render and save a single high-resolution PNG frame."""
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img = render_frame(ts, config, progress=progress, entrance=1.0)
-    img.save(out, format="PNG", optimize=True)
-    return out
+    final = Path(output)
+    with staged_output(final) as out:
+        img = render_frame(ts, config, progress=progress, entrance=1.0)
+        img.save(out, format="PNG", optimize=True)
+        return final
 
 
 def export_gif(
@@ -42,25 +44,25 @@ def export_gif(
 ) -> Path:
     """Render and save a smooth, palette-optimized animated GIF."""
     cfg = config or RenderConfig()
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output)
+    with staged_output(final) as out:
 
-    frames = [frame.convert("RGB") for frame in render_frames(ts, cfg)]
-    if not frames:
-        raise ValueError("No frames generated for GIF export.")
+        frames = [frame.convert("RGB") for frame in render_frames(ts, cfg)]
+        if not frames:
+            raise ValueError("No frames generated for GIF export.")
 
-    duration_ms = max(20, int(round(1000.0 / max(1, cfg.fps))))
-    quantized = [f.quantize(colors=256, method=2, dither=1) for f in frames]
-    quantized[0].save(
-        out,
-        format="GIF",
-        save_all=True,
-        append_images=quantized[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=True,
-    )
-    return out
+        duration_ms = gif_delays(len(frames), cfg.fps)
+        quantized = [f.quantize(colors=256, method=2, dither=1) for f in frames]
+        quantized[0].save(
+            out,
+            format="GIF",
+            save_all=True,
+            append_images=quantized[1:],
+            duration=duration_ms,
+            loop=0,
+            optimize=True,
+        )
+        return final
 
 
 def export_mp4(
@@ -78,54 +80,40 @@ def export_mp4(
     h = cfg.height if cfg.height % 2 == 0 else cfg.height + 1
     eff_cfg = replace(cfg, width=w, height=h, transparent=False)
 
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output)
+    with staged_output(final) as out:
 
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        f"{w}x{h}",
-        "-r",
-        str(max(1, eff_cfg.fps)),
-        "-i",
-        "-",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        str(crf),
-        "-preset",
-        "medium",
-        "-movflags",
-        "+faststart",
-        str(out),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    try:
-        for frame in render_frames(ts, eff_cfg):
-            proc.stdin.write(frame.convert("RGBA").tobytes())
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass
-    stderr_bytes = proc.stderr.read() if proc.stderr else b""
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(
-            f"FFmpeg MP4 export failed (exit {rc}): {stderr_bytes.decode(errors='replace')}"
-        )
-    return out
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            f"{w}x{h}",
+            "-r",
+            str(max(1, eff_cfg.fps)),
+            "-i",
+            "-",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            str(crf),
+            "-preset",
+            "medium",
+            "-movflags",
+            "+faststart",
+            str(out),
+        ]
+        with frame_pipe(
+            cmd, (w, h), "RGBA", sum(frame_counts(ts, eff_cfg))
+        ) as send:
+            for frame in render_frames(ts, eff_cfg):
+                send(frame)
+        return final
 
 
 def export_webm(
@@ -144,55 +132,41 @@ def export_webm(
     h = cfg.height if cfg.height % 2 == 0 else cfg.height + 1
     eff_cfg = replace(cfg, width=w, height=h, transparent=use_alpha)
 
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output)
+    with staged_output(final) as out:
 
-    pix_fmt = "yuva420p" if use_alpha else "yuv420p"
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        f"{w}x{h}",
-        "-r",
-        str(max(1, eff_cfg.fps)),
-        "-i",
-        "-",
-        "-c:v",
-        "libvpx-vp9",
-        "-pix_fmt",
-        pix_fmt,
-        "-b:v",
-        "0",
-        "-crf",
-        str(crf),
-        "-auto-alt-ref",
-        "0",
-        str(out),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    try:
-        for frame in render_frames(ts, eff_cfg):
-            proc.stdin.write(frame.convert("RGBA").tobytes())
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass
-    stderr_bytes = proc.stderr.read() if proc.stderr else b""
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(
-            f"FFmpeg WebM export failed (exit {rc}): {stderr_bytes.decode(errors='replace')}"
-        )
-    return out
+        pix_fmt = "yuva420p" if use_alpha else "yuv420p"
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            f"{w}x{h}",
+            "-r",
+            str(max(1, eff_cfg.fps)),
+            "-i",
+            "-",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            pix_fmt,
+            "-b:v",
+            "0",
+            "-crf",
+            str(crf),
+            "-auto-alt-ref",
+            "0",
+            str(out),
+        ]
+        with frame_pipe(
+            cmd, (w, h), "RGBA", sum(frame_counts(ts, eff_cfg))
+        ) as send:
+            for frame in render_frames(ts, eff_cfg):
+                send(frame)
+        return final
 
 
 def export_animation(

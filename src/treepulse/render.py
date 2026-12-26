@@ -961,9 +961,8 @@ def render_frame(
     return canvas
 
 
-def render_frames(ts: TimeSeries, config: RenderConfig | None = None) -> Iterator[Image.Image]:
-    """Yield every animation frame for the time series."""
-    cfg = config or RenderConfig()
+def frame_counts(ts: TimeSeries, cfg: RenderConfig) -> tuple[int, int, int]:
+    """Return intro, interpolation and end hold lengths on the encoder time base."""
     fps = max(1, cfg.fps)
     n_snaps = len(ts.snapshots)
     steps = max(1, n_snaps - 1)
@@ -975,6 +974,15 @@ def render_frames(ts: TimeSeries, config: RenderConfig | None = None) -> Iterato
         else int(round(1.5 * fps))
     )
     hold_end_frames = max(1, int(round(cfg.hold_end * fps)))
+    return hold_start_frames, morph_frames, hold_end_frames
+
+
+def render_frames(ts: TimeSeries, config: RenderConfig | None = None) -> Iterator[Image.Image]:
+    """Yield every animation frame for the time series."""
+    cfg = config or RenderConfig()
+    fps = max(1, cfg.fps)
+    n_snaps = len(ts.snapshots)
+    hold_start_frames, morph_frames, hold_end_frames = frame_counts(ts, cfg)
     pop_frames = max(1, int(round(0.45 * fps))) if cfg.pop_in else 0
 
     total_frames = hold_start_frames + morph_frames + hold_end_frames
