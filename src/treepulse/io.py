@@ -5,162 +5,164 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
+import re
 from pathlib import Path
 from typing import Any
 
 from .models import CategoryGroup, LeafItem, Snapshot, TimeSeries
 
+_NUMBER = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?")
 
-def _parse_float(value: Any, default: float | None = None) -> float | None:
-    if value is None or value == "":
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+
+def _number(raw: Any, field: str) -> float:
+    text = str(raw).strip()
+    if field == "delta":
+        text = text.removesuffix("%")
+    if not _NUMBER.fullmatch(text):
+        raise ValueError(f"Missing or invalid {field} {raw!r}.")
+    number = float(text.replace(",", ""))
+    if not math.isfinite(number):
+        raise ValueError(f"{field} must be finite.")
+    if number == 0 and any(c in "123456789" for c in text.lower().partition("e")[0]):
+        raise ValueError(f"{field} is too small to represent.")
+    if field == "value" and number < 0:
+        raise ValueError("value must be non-negative.")
+    return number
+
+
+def _text(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, str | int | float):
+        raise ValueError("Expected a text label.")
+    return str(raw).strip() or None
+
+
+def _period(row: dict[str, Any], default: str) -> str:
+    for key in ("period", "year", "date", "label"):
+        if key in row:
+            value = _text(row[key])
+            if not value:
+                raise ValueError("A supplied period cannot be blank.")
+            return value
+    return default
+
+
+def _item(row: dict[str, Any], category: str) -> LeafItem:
+    if "children" in row or "items" in row:
+        raise ValueError("Use one category level and one item level.")
+    item_id = _text(row.get("id"))
+    ticker = _text(row.get("ticker"))
+    name = _text(row.get("name")) or _text(row.get("label")) or ticker or item_id
+    if not name:
+        raise ValueError("Each item needs a name, ticker or ID.")
+    delta = row.get("delta")
+    return LeafItem(
+        id=item_id or f"{category}::{ticker or name}",
+        name=name,
+        category=category,
+        value=_number(row.get("value"), "value"),
+        delta=_number(delta, "delta") if _text(delta) else None,
+        ticker=ticker,
+        color=_text(row.get("color")),
+        subtitle=_text(row.get("subtitle")),
+    )
+
+
+def _objects(rows: Any, field: str) -> list[dict[str, Any]]:
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"Expected a list of objects for {field}.")
+    return rows
 
 
 def _group_flat_items(rows: list[dict[str, Any]]) -> list[CategoryGroup]:
-    groups_map: dict[str, CategoryGroup] = {}
-    for idx, row in enumerate(rows):
-        cat_name = str(row.get("category") or row.get("group") or "Other").strip()
-        name = str(row.get("name") or row.get("label") or f"Item {idx + 1}").strip()
-        ticker = str(row["ticker"]).strip() if row.get("ticker") else None
-        item_id = str(row.get("id") or f"{cat_name}::{ticker or name}")
-        value = max(0.0, float(_parse_float(row.get("value"), 0.0) or 0.0))
-        delta = _parse_float(row.get("delta"), None)
-        color = str(row["color"]).strip() if row.get("color") else None
-        subtitle = str(row["subtitle"]).strip() if row.get("subtitle") else None
-        if cat_name not in groups_map:
-            groups_map[cat_name] = CategoryGroup(
-                name=cat_name,
-                color=str(row["category_color"]).strip() if row.get("category_color") else None,
-            )
-        groups_map[cat_name].items.append(
-            LeafItem(
-                id=item_id,
-                name=name,
-                category=cat_name,
-                value=value,
-                delta=delta,
-                ticker=ticker,
-                color=color,
-                subtitle=subtitle,
-            )
-        )
-    return list(groups_map.values())
+    groups: dict[str, CategoryGroup] = {}
+    for index, row in enumerate(rows, 1):
+        try:
+            name = _text(row.get("category")) or _text(row.get("group")) or "Other"
+            color = _text(row.get("category_color"))
+            if name not in groups:
+                groups[name] = CategoryGroup(name)
+            group = groups[name]
+            if color is not None:
+                if group.color is not None and color != group.color:
+                    raise ValueError(f"Conflicting colors for category {name!r}.")
+                group.color = color
+            group.items.append(_item(row, name))
+        except ValueError as exc:
+            raise ValueError(f"Item {index} ({exc})") from exc
+    return list(groups.values())
 
 
 def _parse_snapshot_dict(raw: dict[str, Any], default_period: str = "Snapshot") -> Snapshot:
-    period = str(raw.get("period") or raw.get("year") or raw.get("label") or default_period)
-    note = str(raw["note"]) if raw.get("note") else None
-    groups: list[CategoryGroup] = []
-
-    if "groups" in raw and isinstance(raw["groups"], list):
-        for g in raw["groups"]:
-            cat_name = str(g.get("name") or g.get("category") or "Other").strip()
-            cat_color = str(g["color"]).strip() if g.get("color") else None
-            items: list[LeafItem] = []
-            children = g.get("items") or g.get("children") or []
-            for idx, ch in enumerate(children):
-                name = str(ch.get("name") or ch.get("label") or f"Item {idx + 1}").strip()
-                ticker = str(ch["ticker"]).strip() if ch.get("ticker") else None
-                item_id = str(ch.get("id") or f"{cat_name}::{ticker or name}")
-                val = max(0.0, float(_parse_float(ch.get("value"), 0.0) or 0.0))
-                delta = _parse_float(ch.get("delta"), None)
-                color = str(ch["color"]).strip() if ch.get("color") else None
-                subtitle = str(ch["subtitle"]).strip() if ch.get("subtitle") else None
-                items.append(
-                    LeafItem(
-                        id=item_id,
-                        name=name,
-                        category=cat_name,
-                        value=val,
-                        delta=delta,
-                        ticker=ticker,
-                        color=color,
-                        subtitle=subtitle,
-                    )
-                )
-            groups.append(CategoryGroup(name=cat_name, items=items, color=cat_color))
-    elif "children" in raw and isinstance(raw["children"], list):
-        # D3-style nested tree: {name, children: [{name, children: [{name, value}]}]}
-        for g in raw["children"]:
-            cat_name = str(g.get("name") or "Other").strip()
-            cat_color = str(g["color"]).strip() if g.get("color") else None
-            if "children" in g and isinstance(g["children"], list):
-                items = []
-                for idx, ch in enumerate(g["children"]):
-                    name = str(ch.get("name") or f"Item {idx + 1}").strip()
-                    ticker = str(ch["ticker"]).strip() if ch.get("ticker") else None
-                    items.append(
-                        LeafItem(
-                            id=str(ch.get("id") or f"{cat_name}::{ticker or name}"),
-                            name=name,
-                            category=cat_name,
-                            value=max(0.0, float(_parse_float(ch.get("value"), 0.0) or 0.0)),
-                            delta=_parse_float(ch.get("delta"), None),
-                            ticker=ticker,
-                            color=str(ch["color"]).strip() if ch.get("color") else None,
-                        )
-                    )
-                groups.append(CategoryGroup(name=cat_name, items=items, color=cat_color))
-            else:
-                val = max(0.0, float(_parse_float(g.get("value"), 0.0) or 0.0))
-                groups.append(
-                    CategoryGroup(
-                        name=cat_name,
-                        color=cat_color,
-                        items=[
-                            LeafItem(
-                                id=f"{cat_name}::{cat_name}",
-                                name=cat_name,
-                                category=cat_name,
-                                value=val,
-                                delta=_parse_float(g.get("delta"), None),
-                            )
-                        ],
-                    )
-                )
-    elif "items" in raw and isinstance(raw["items"], list):
-        groups = _group_flat_items(raw["items"])
+    period = _period(raw, default_period)
+    note = _text(raw.get("note"))
+    keys = [k for k in ("groups", "children", "items") if k in raw]
+    if len(keys) != 1:
+        raise ValueError("Snapshot requires exactly one of 'groups', 'children', or 'items'.")
+    key = keys[0]
+    records = _objects(raw[key], key)
+    if key == "items":
+        groups = _group_flat_items(records)
     else:
-        raise ValueError("Snapshot object must contain 'groups', 'children', or 'items'.")
-
+        groups = []
+        for group in records:
+            name = _text(group.get("name")) or _text(group.get("category")) or "Other"
+            color = _text(group.get("color"))
+            if "items" in group and "children" in group:
+                raise ValueError(f"Use one list of items for category {name!r}.")
+            if key == "children" and "children" not in group and "items" not in group:
+                # A single D3 leaf at the root represents a one-item category.
+                rows = [group]
+            else:
+                rows = _objects(group.get("items", group.get("children")), name)
+            items = [_item(row, name) for row in rows]
+            groups.append(CategoryGroup(name=name, items=items, color=color))
+    if not any(g.items for g in groups):
+        raise ValueError(f"Snapshot {period!r} must contain items.")
     return Snapshot(period=period, groups=groups, note=note)
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON key.")
+    return obj
 
 
 def parse_json(text: str) -> TimeSeries:
     """Parse a JSON string into a TimeSeries."""
-    data = json.loads(text)
+    # Preserve the numeric token until _number can distinguish underflow from zero.
+    data = json.loads(
+        text.removeprefix("\ufeff"), object_pairs_hook=_unique_keys, parse_float=str
+    )
     if not isinstance(data, dict):
         raise ValueError("Top-level JSON must be an object.")
 
-    title = str(data.get("title") or data.get("name") or "Hierarchical Breakdown")
-    subtitle = str(data.get("subtitle") or "")
-    unit = str(data.get("unit") or "")
-    prefix = str(data.get("prefix") or "")
-    suffix = str(data.get("suffix") or "")
-    source = str(data.get("source") or "")
-
-    snapshots: list[Snapshot] = []
-    if "snapshots" in data and isinstance(data["snapshots"], list):
-        for i, snap_raw in enumerate(data["snapshots"]):
-            snapshots.append(_parse_snapshot_dict(snap_raw, default_period=f"T{i + 1}"))
+    if "snapshots" in data:
+        if any(k in data for k in ("items", "children", "groups")):
+            raise ValueError("Use snapshots or a single hierarchy.")
+        snapshots = [
+            _parse_snapshot_dict(raw, default_period=f"T{i + 1}")
+            for i, raw in enumerate(_objects(data["snapshots"], "snapshots"))
+        ]
     else:
-        snapshots.append(_parse_snapshot_dict(data, default_period=str(data.get("period") or "")))
+        snapshots = [_parse_snapshot_dict(data, default_period="Current")]
 
     if not snapshots:
         raise ValueError("TimeSeries must contain at least one snapshot.")
+    if len({s.period for s in snapshots}) != len(snapshots):
+        raise ValueError("Duplicate JSON period. Put all items for one period in one snapshot.")
 
     return TimeSeries(
-        title=title,
-        subtitle=subtitle,
-        unit=unit,
-        prefix=prefix,
-        suffix=suffix,
+        title=str(data.get("title") or data.get("name") or "Hierarchical Breakdown"),
+        subtitle=str(data.get("subtitle") or ""),
+        unit=str(data.get("unit") or ""),
+        prefix=str(data.get("prefix") or ""),
+        suffix=str(data.get("suffix") or ""),
         snapshots=snapshots,
-        source=source,
+        source=str(data.get("source") or ""),
     )
 
 
@@ -173,34 +175,39 @@ def parse_csv(
     suffix: str = "",
     unit: str = "",
 ) -> TimeSeries:
-    """Parse CSV text with columns: [period,] category, name, value [, delta, ticker, color]."""
-    reader = csv.DictReader(io.StringIO(text.strip()))
-    if not reader.fieldnames:
-        raise ValueError("CSV input is empty or missing headers.")
-
-    normalized_fields = {f.strip().lower(): f for f in reader.fieldnames}
-    if "value" not in normalized_fields:
-        raise ValueError("CSV must contain a 'value' column.")
-
+    """Parse CSV with [period,] category, name, value and optional item metadata."""
+    reader = csv.reader(io.StringIO(text.removeprefix("\ufeff").strip()), strict=True)
     by_period: dict[str, list[dict[str, Any]]] = {}
-    period_order: list[str] = []
-
-    for row in reader:
-        norm = {
-            k.strip().lower(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k
-        }
-        if not any(norm.values()):
-            continue
-        period = str(norm.get("period") or norm.get("year") or norm.get("date") or "Current")
-        if period not in by_period:
-            by_period[period] = []
-            period_order.append(period)
-        by_period[period].append(norm)
-
-    if not period_order:
+    try:
+        columns = [field.strip().lower() for field in next(reader, [])]
+        if not columns or not all(columns):
+            raise ValueError("CSV input is empty or missing headers.")
+        if len(set(columns)) != len(columns):
+            raise ValueError("Duplicate CSV column.")
+        if "value" not in columns:
+            raise ValueError("CSV must contain a 'value' column.")
+        time_columns = [k for k in ("period", "year", "date") if k in columns]
+        if len(time_columns) > 1:
+            raise ValueError("Use one period column.")
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(columns):
+                raise ValueError(f"CSV row {reader.line_num} does not match the header width.")
+            record = dict(zip(columns, row, strict=True))
+            period = _period(record, "Current") if time_columns else "Current"
+            by_period.setdefault(period, []).append(record)
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV near row {reader.line_num} ({exc}).") from exc
+    if not by_period:
         raise ValueError("CSV contained no valid data rows.")
 
-    snapshots = [Snapshot(period=p, groups=_group_flat_items(by_period[p])) for p in period_order]
+    snapshots = []
+    for period, rows in by_period.items():
+        try:
+            snapshots.append(Snapshot(period=period, groups=_group_flat_items(rows)))
+        except ValueError as exc:
+            raise ValueError(f"Period {period!r} ({exc})") from exc
     return TimeSeries(
         title=title,
         subtitle=subtitle,
@@ -214,10 +221,13 @@ def parse_csv(
 def load_timeseries(path: str | Path) -> TimeSeries:
     """Load a TimeSeries from a .json or .csv file."""
     p = Path(path)
-    text = p.read_text(encoding="utf-8")
+    text = p.read_text(encoding="utf-8-sig")
     if p.suffix.lower() == ".csv":
-        return parse_csv(text, title=p.stem.replace("_", " ").replace("-", " ").title())
-    return parse_json(text)
+        ts = parse_csv(text, title=p.stem.replace("_", " ").replace("-", " ").title())
+    else:
+        ts = parse_json(text)
+    ts._input_path = p.resolve()
+    return ts
 
 
 def _build_sp500_sectors() -> TimeSeries:

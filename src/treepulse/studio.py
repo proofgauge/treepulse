@@ -38,7 +38,7 @@ def _timeseries_to_json(ts: TimeSeries) -> str:
                             {
                                 k: v
                                 for k, v in asdict(it).items()
-                                if v is not None and k not in ("id", "category")
+                                if v is not None and k != "category"
                             }
                             for it in g.items
                         ],
@@ -53,7 +53,7 @@ def _timeseries_to_json(ts: TimeSeries) -> str:
 
 
 def _parse_user_data(raw_text: str, fmt: str = "auto") -> TimeSeries:
-    stripped = raw_text.strip()
+    stripped = raw_text.removeprefix("\ufeff").strip()
     if fmt == "csv" or (fmt == "auto" and not stripped.startswith("{")):
         return parse_csv(stripped)
     return parse_json(stripped)
@@ -66,6 +66,7 @@ STUDIO_HTML = """<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>treepulse studio</title>
   <style>
+:root { color-scheme: dark; }
     :root {
       --bg: #0b0f17;
       --panel: #111827;
@@ -213,9 +214,59 @@ STUDIO_HTML = """<!doctype html>
       min-height: 18px;
     }
     .status.error { color: #f87171; }
+
+    /* Keep both work areas reachable when a second column no longer fits. */
+    .studio-nav { display: none; }
+    #studio-editor, #studio-preview { min-width: 0; }
+    #status { max-width: 100%; overflow-wrap: anywhere; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (max-width: 800px) {
+      html { scroll-padding-top: 52px; }
+      body { display: block; height: auto; overflow: visible; }
+      .studio-nav {
+        display: flex;
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--bg);
+        border-bottom: 1px solid var(--border);
+      }
+      .studio-nav a {
+        flex: 1;
+        color: var(--accent);
+        text-align: center;
+        padding: 13px 4px;
+        font-size: 15px;
+        font-weight: 600;
+        text-underline-offset: 3px;
+      }
+      .studio-nav a:focus-visible { outline-offset: -3px; }
+      aside { border-right: 0; padding: 14px; overflow: visible; }
+      .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .row > *, select, input, textarea { min-width: 0; max-width: 100%; }
+      button, select, input:not([type="checkbox"]) { min-height: 44px; }
+      select, textarea, input[type="text"], input[type="number"] { font-size: 16px; }
+      button { white-space: normal; overflow-wrap: anywhere; }
+      header { flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
+      header .btn-row {
+        display: grid;
+        width: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      main { display: block; }
+      section.stage { padding: 14px; overflow: visible; }
+      #editor { min-height: 240px; }
+    }
+    @media (max-width: 420px) {
+      .row { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>
+  <nav class="studio-nav" aria-label="Studio sections">
+    <a href="#studio-editor">Settings</a>
+    <a href="#studio-preview">Preview</a>
+  </nav>
   <header>
     <div class="brand">
       <span>treepulse studio</span>
@@ -229,7 +280,7 @@ STUDIO_HTML = """<!doctype html>
     </div>
   </header>
   <main>
-    <aside>
+    <aside id="studio-editor" tabindex="-1" aria-label="Settings">
       <div class="row">
         <div>
           <label for="sample">Sample Preset</label>
@@ -261,11 +312,11 @@ STUDIO_HTML = """<!doctype html>
       </div>
       <button class="primary" onclick="refreshPreview()">Render Live Preview</button>
     </aside>
-    <section class="stage">
+    <section class="stage" id="studio-preview" tabindex="-1" aria-label="Preview">
       <div class="preview-box">
         <img id="preview" alt="Treepulse Live Preview" />
       </div>
-      <div id="status" class="status">Ready.</div>
+      <div id="status" role="status" class="status">Ready.</div>
     </section>
   </main>
   <script>
@@ -403,6 +454,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             chart = "sunburst" if payload.get("chart") == "sunburst" else "treemap"
             theme = str(payload.get("theme") or "market-heatmap")
             progress = float(payload.get("progress", 1.0))
+            if not 0 <= progress <= 1:
+                raise ValueError("Progress must be between 0 and 1.")
         except Exception as exc:
             self._send_bytes(str(exc).encode("utf-8"), "text/plain", HTTPStatus.BAD_REQUEST)
             return

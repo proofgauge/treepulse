@@ -54,14 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.6,
         help="Transition seconds between consecutive snapshots.",
     )
-    p_render.add_argument(
+    selection = p_render.add_mutually_exclusive_group()
+    selection.add_argument(
         "--progress",
         type=float,
-        default=1.0,
+        default=None,
         help="Normalized time [0.0..1.0] for static PNG renders.",
     )
-    p_render.add_argument(
-        "--snapshot", type=int, default=None, help="Exact snapshot index for PNG."
+    selection.add_argument(
+        "--snapshot", type=int, default=None, help="Exact zero-based snapshot index for PNG."
     )
     p_render.add_argument(
         "--supersample", type=int, default=2, help="Supersampling factor (1 or 2)."
@@ -145,13 +146,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "render":
-        if args.sample:
-            ts = get_sample_dataset(args.sample)
-        elif args.input:
-            ts = load_timeseries(Path(args.input))
-        else:
-            parser.error("Provide an input file path or --sample <name>.")
-            return 2
+        if bool(args.input) == bool(args.sample):
+            parser.error("Provide exactly one input file or --sample <name>.")
+        if Path(args.output).suffix.lower() != ".png" and (
+            args.snapshot is not None or args.progress is not None
+        ):
+            parser.error("--progress and --snapshot are for PNG output only.")
 
         cfg = RenderConfig(
             chart=args.chart,
@@ -168,7 +168,12 @@ def main(argv: list[str] | None = None) -> int:
             heatmap_mode=True if args.heatmap else None,
             snapshot_index=args.snapshot,
         )
-        out = export_animation(ts, args.output, cfg, progress=args.progress)
+        progress = args.progress if args.progress is not None else 1.0
+        try:
+            ts = get_sample_dataset(args.sample) if args.sample else load_timeseries(args.input)
+            out = export_animation(ts, args.output, cfg, progress=progress)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         print(f"Rendered {out}")
         return 0
 

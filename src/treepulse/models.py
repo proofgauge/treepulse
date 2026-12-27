@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Literal
 
 ChartType = Literal["treemap", "sunburst"]
@@ -36,7 +38,7 @@ class CategoryGroup:
 
     @property
     def total(self) -> float:
-        return sum(max(0.0, item.value) for item in self.items)
+        return math.fsum(item.value for item in self.items)
 
 
 @dataclass(slots=True)
@@ -47,9 +49,52 @@ class Snapshot:
     groups: list[CategoryGroup] = field(default_factory=list)
     note: str | None = None
 
+    def __post_init__(self) -> None:
+        # Canonicalize once so static layouts and animation use the same identities.
+        # Keep first-seen order without modifying the caller's group or item lists.
+        categories: dict[str, CategoryGroup] = {}
+        entries: dict[tuple[str, str], tuple[LeafItem, list[float]]] = {}
+        for group in self.groups:
+            if group.name not in categories:
+                categories[group.name] = CategoryGroup(group.name, color=group.color)
+            category = categories[group.name]
+            if group.color is not None:
+                if category.color is not None and category.color != group.color:
+                    raise ValueError(f"Conflicting colors for category {group.name!r}.")
+                category.color = group.color
+            for item in group.items:
+                if item.category != group.name:
+                    raise ValueError(f"Item {item.id!r} has a different parent category.")
+                if not math.isfinite(item.value) or item.value < 0:
+                    raise ValueError(f"Expected a finite non-negative value for {item.id!r}.")
+                if item.delta is not None and not math.isfinite(item.delta):
+                    raise ValueError(f"Expected a finite delta for {item.id!r}.")
+                key = (group.name, item.id)
+                if key not in entries:
+                    entries[key] = (item, [item.value])
+                    continue
+                original, contributions = entries[key]
+                if replace(item, value=original.value) != original:
+                    raise ValueError(
+                        f"Conflicting metadata for item {item.id!r} in {self.period!r}. "
+                        "Give distinct items different IDs or combine the values first."
+                    )
+                contributions.append(item.value)
+
+        try:
+            for (name, _), (item, contributions) in entries.items():
+                if len(contributions) > 1:
+                    item = replace(item, value=math.fsum(contributions))
+                categories[name].items.append(item)
+            self.groups = list(categories.values())
+            if not math.isfinite(self.total):
+                raise ValueError(f"Non-finite total in {self.period!r}.")
+        except OverflowError as exc:
+            raise ValueError(f"Total overflow in {self.period!r}.") from exc
+
     @property
     def total(self) -> float:
-        return sum(group.total for group in self.groups)
+        return math.fsum(group.total for group in self.groups)
 
     def all_items(self) -> list[LeafItem]:
         return [item for group in self.groups for item in group.items]
@@ -66,11 +111,14 @@ class TimeSeries:
     suffix: str = ""
     snapshots: list[Snapshot] = field(default_factory=list)
     source: str = ""
+    _input_path: Path | None = field(default=None, init=False, repr=False, compare=False)
 
     def format_value(self, value: float) -> str:
         """Format a numeric value concisely with prefix/suffix/unit."""
         abs_v = abs(value)
         sign = "-" if value < 0 else ""
+        if 0 < abs_v < 0.01:
+            return f"{sign}{self.prefix}{abs_v:.2g}{self.suffix}{self.unit}"
         if self.unit:
             if abs_v >= 100:
                 num = f"{abs_v:,.0f}"

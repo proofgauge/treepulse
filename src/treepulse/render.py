@@ -162,7 +162,10 @@ def _draw_tile_labels(
     label_text = tile.item.display_label
     share_str = f"{tile.share * 100:.1f}%"
     val_str = ts.format_value(tile.item.value)
-    delta_str = f"{tile.item.delta:+.1f}%" if (show_delta and tile.item.delta is not None) else ""
+    delta_str = ""
+    if show_delta and tile.item.delta is not None:
+        delta = tile.item.delta
+        delta_str = f"{delta:+.2g}%" if 0 < abs(delta) < 0.1 else f"{delta:+.1f}%"
 
     area_factor = math.sqrt(max(1.0, avail_w * avail_h)) / (8.2 * scale)
     title_size = int(max(10 * scale, min(26 * scale, area_factor * scale, avail_h * 0.42)))
@@ -925,7 +928,9 @@ def render_frame(
     hi_h = cfg.height * ss
 
     if cfg.snapshot_index is not None:
-        idx = max(0, min(len(ts.snapshots) - 1, cfg.snapshot_index))
+        idx = cfg.snapshot_index
+        if not 0 <= idx < len(ts.snapshots):
+            raise ValueError(f"Snapshot index {idx} is out of range.")
         snapshot = ts.snapshots[idx]
         eff_progress = idx / max(1, len(ts.snapshots) - 1) if len(ts.snapshots) > 1 else 1.0
     else:
@@ -961,31 +966,56 @@ def render_frame(
     return canvas
 
 
+def frame_counts(ts: TimeSeries, cfg: RenderConfig) -> tuple[int, int, int]:
+    """Return intro, interpolation and end hold lengths on the encoder time base."""
+    fps = cfg.fps
+    n_snaps = len(ts.snapshots)
+    if not n_snaps:
+        raise ValueError("TimeSeries has no snapshots.")
+    if cfg.snapshot_index is not None:
+        raise ValueError("An exact snapshot index is only available for a PNG.")
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("FPS must be positive and finite.")
+    if not math.isfinite(cfg.duration_per_step) or cfg.duration_per_step <= 0:
+        raise ValueError("Step duration must be positive and finite.")
+    if any(not math.isfinite(h) or h < 0 for h in (cfg.hold_start, cfg.hold_end)):
+        raise ValueError("Holds must be finite and non-negative.")
+
+    # Keep at least one frame per snapshot, including both endpoints.
+    duration = (n_snaps - 1) * cfg.duration_per_step if n_snaps > 1 else 1.5
+    morph_frames = max(n_snaps, round(duration * fps))
+    return round(cfg.hold_start * fps), morph_frames, round(cfg.hold_end * fps)
+
+
+def _progress_steps(steps: int, count: int) -> Iterator[float]:
+    """Assign each snapshot to the nearest frame and interpolate between those frames."""
+    if steps == 0:
+        for _ in range(count):
+            yield 1.0
+        return
+    start = 0
+    for i in range(steps):
+        end = round((i + 1) * (count - 1) / steps)
+        for f in range(start, end):
+            yield (i + (f - start) / (end - start)) / steps
+        start = end
+    yield 1.0
+
+
 def render_frames(ts: TimeSeries, config: RenderConfig | None = None) -> Iterator[Image.Image]:
     """Yield every animation frame for the time series."""
     cfg = config or RenderConfig()
-    fps = max(1, cfg.fps)
-    n_snaps = len(ts.snapshots)
-    steps = max(1, n_snaps - 1)
-
-    hold_start_frames = max(0, int(round(cfg.hold_start * fps)))
-    morph_frames = (
-        max(1, int(round(steps * cfg.duration_per_step * fps)))
-        if n_snaps > 1
-        else int(round(1.5 * fps))
-    )
-    hold_end_frames = max(1, int(round(cfg.hold_end * fps)))
-    pop_frames = max(1, int(round(0.45 * fps))) if cfg.pop_in else 0
-
-    total_frames = hold_start_frames + morph_frames + hold_end_frames
-    for f in range(total_frames):
-        entrance = min(1.0, (f + 1) / pop_frames) if (cfg.pop_in and f < pop_frames) else 1.0
-        if n_snaps <= 1:
-            progress = 1.0
-        elif f < hold_start_frames:
-            progress = 0.0
-        elif f < hold_start_frames + morph_frames:
-            progress = (f - hold_start_frames) / max(1, morph_frames - 1)
+    intro, active, outro = frame_counts(ts, cfg)
+    total = intro + active + outro
+    pop_frames = min(total, max(1, round(0.45 * cfg.fps))) if cfg.pop_in else 0
+    steps = len(ts.snapshots) - 1
+    positions = _progress_steps(steps, active)
+    for f in range(total):
+        entrance = (f + 1) / pop_frames if f < pop_frames else 1.0
+        if f < intro:
+            progress = 0.0 if steps else 1.0
+        elif f < intro + active:
+            progress = next(positions)
         else:
             progress = 1.0
         yield render_frame(ts, cfg, progress=progress, entrance=entrance)
