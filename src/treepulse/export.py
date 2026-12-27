@@ -16,11 +16,12 @@ from .render import frame_counts, render_frame, render_frames
 def _destination(ts: TimeSeries, output: str | Path) -> Path:
     result = Path(output)
     source = getattr(ts, "_input_path", None)
-    if source is not None and (
-        result.resolve() == source
-        or (result.exists() and source.exists() and result.samefile(source))
-    ):
-        raise ValueError("Output must be a different file from the input dataset.")
+    if source is not None:
+        # A missing directory before ".." can hide an existing hard link
+        # until the staging directory is created.
+        target = result.resolve()
+        if target == source or (target.is_file() and source.is_file() and target.samefile(source)):
+            raise ValueError("Output must be a different file from the input dataset.")
     return result
 
 

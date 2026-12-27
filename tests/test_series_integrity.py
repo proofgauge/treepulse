@@ -259,6 +259,10 @@ def test_protect_input_and_its_hard_links_before_render(tmp_path, monkeypatch, s
     monkeypatch.setattr(writer, "render_frames", lambda *_a, **_kw: pytest.fail("Rendering"))
     with pytest.raises(ValueError, match="input dataset"):
         writer.export_animation(ts, link)
+    hidden = link.parent / "new" / ".." / link.name
+    with pytest.raises(ValueError, match="input"):
+        writer.export_animation(ts, hidden)
+    assert not (link.parent / "new").exists()
     with pytest.raises(ValueError, match="input dataset"):
         writer.export_png(ts, source)
     assert link.samefile(source)
