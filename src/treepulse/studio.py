@@ -38,7 +38,7 @@ def _timeseries_to_json(ts: TimeSeries) -> str:
                             {
                                 k: v
                                 for k, v in asdict(it).items()
-                                if v is not None and k not in ("id", "category")
+                                if v is not None and k != "category"
                             }
                             for it in g.items
                         ],
@@ -53,7 +53,7 @@ def _timeseries_to_json(ts: TimeSeries) -> str:
 
 
 def _parse_user_data(raw_text: str, fmt: str = "auto") -> TimeSeries:
-    stripped = raw_text.strip()
+    stripped = raw_text.removeprefix("\ufeff").strip()
     if fmt == "csv" or (fmt == "auto" and not stripped.startswith("{")):
         return parse_csv(stripped)
     return parse_json(stripped)
@@ -454,6 +454,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             chart = "sunburst" if payload.get("chart") == "sunburst" else "treemap"
             theme = str(payload.get("theme") or "market-heatmap")
             progress = float(payload.get("progress", 1.0))
+            if not 0 <= progress <= 1:
+                raise ValueError("Progress must be between 0 and 1.")
         except Exception as exc:
             self._send_bytes(str(exc).encode("utf-8"), "text/plain", HTTPStatus.BAD_REQUEST)
             return

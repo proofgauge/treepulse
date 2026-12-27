@@ -89,6 +89,63 @@ period,category,name,ticker,value,delta
 2025 Q4,Technology,NVIDIA,NVDA,4.15,3.8
 ```
 
+### How Treepulse counts items
+
+Each period is one snapshot. Treepulse matches an item by category and `id`.
+When `id` is missing, it builds the ID from the category and `ticker`, or
+the category and name if there is no ticker. Use distinct IDs for separate
+items that share a label. Keep IDs consistent when renaming an item.
+
+Repeated contributions to one item in a snapshot **add together**. This
+also applies to repeated groups with the same name and to JSON `items` or
+D3 `children`. In this example the first total is 10, the halfway total is
+15 and the last total is 20 in both chart styles.
+
+```csv
+period,category,name,id,value
+Start,North,Delta,k,3
+Start,North,Delta,k,7
+Finish,North,Delta,k,20
+```
+
+Consolidate corrections before import. If repeated contributions disagree
+about the name, ticker, color, subtitle or percentage change, import stops
+with an error. Treepulse cannot infer the correct combined rate from those
+rows. Omit `delta` for an unknown change. Both `-2.5` and `-2.5%`
+produce a displayed change of `-2.5%`.
+
+- Enter a finite non-negative `value` for each item. A missing or invalid
+  amount is an error. Use `0` for a measured zero. An item absent from the
+  adjacent snapshot fades to or from zero.
+- Use a decimal point. Quote CSV amounts with thousands separators, such
+  as `"1,000.25"`. Currency symbols belong in `prefix` or `suffix`.
+  Duplicate headers, duplicate JSON keys and uneven CSV rows are errors.
+- Values use double precision. Very small positive items still contribute
+  to totals and shares even when their tile is smaller than one pixel.
+
+### Choosing a frame
+
+CSV periods follow their first appearance. JSON snapshots follow array
+order and require unique period labels. For an untimed table, omit the
+period column. Steps have equal duration, so arrange observations in
+playback order before importing.
+
+For PNG, use `--snapshot 0` for the first observation or `--progress 0.5`
+for the halfway position. The progress range is 0 to 1. The options are
+mutually exclusive. Both charts and the Studio scrubber use the same
+easing between observations.
+
+Movies include every snapshot at its nearest frame, with at least one
+frame per observation. At a low frame rate this can lengthen a short
+transition. Python `RenderConfig` holds are rounded to whole frames.
+A zero hold adds no frames. Use a separate destination when exporting a
+file loaded with `load_timeseries` or `treepulse render`. The input and
+hard links to it are protected. Parsing raw text cannot identify a source
+path.
+
+Run `python -m pytest -q tests/test_series_integrity.py` for synthetic
+checks of both layouts, interpolation, timing and input preservation.
+
 ## Python API
 
 ```python

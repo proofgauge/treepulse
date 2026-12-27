@@ -13,6 +13,17 @@ from .models import RenderConfig, TimeSeries
 from .render import frame_counts, render_frame, render_frames
 
 
+def _destination(ts: TimeSeries, output: str | Path) -> Path:
+    result = Path(output)
+    source = getattr(ts, "_input_path", None)
+    if source is not None and (
+        result.resolve() == source
+        or (result.exists() and source.exists() and result.samefile(source))
+    ):
+        raise ValueError("Output must be a different file from the input dataset.")
+    return result
+
+
 def _require_ffmpeg() -> str:
     path = shutil.which("ffmpeg")
     if not path:
@@ -30,7 +41,7 @@ def export_png(
     progress: float = 1.0,
 ) -> Path:
     """Render and save a single high-resolution PNG frame."""
-    final = Path(output)
+    final = _destination(ts, output)
     with staged_output(final) as out:
         img = render_frame(ts, config, progress=progress, entrance=1.0)
         img.save(out, format="PNG", optimize=True)
@@ -44,9 +55,10 @@ def export_gif(
 ) -> Path:
     """Render and save a smooth, palette-optimized animated GIF."""
     cfg = config or RenderConfig()
-    final = Path(output)
+    final = _destination(ts, output)
+    if not 0 < cfg.fps <= 100:
+        raise ValueError("GIF frame rate must be positive and at most 100 fps.")
     with staged_output(final) as out:
-
         frames = [frame.convert("RGB") for frame in render_frames(ts, cfg)]
         if not frames:
             raise ValueError("No frames generated for GIF export.")
@@ -73,14 +85,14 @@ def export_mp4(
     crf: int = 18,
 ) -> Path:
     """Render and encode an H.264 MP4 video via FFmpeg."""
-    ffmpeg = _require_ffmpeg()
     cfg = config or RenderConfig()
     # H.264 yuv420p requires even dimensions
     w = cfg.width if cfg.width % 2 == 0 else cfg.width + 1
     h = cfg.height if cfg.height % 2 == 0 else cfg.height + 1
     eff_cfg = replace(cfg, width=w, height=h, transparent=False)
 
-    final = Path(output)
+    final = _destination(ts, output)
+    ffmpeg = _require_ffmpeg()
     with staged_output(final) as out:
 
         cmd = [
@@ -125,14 +137,14 @@ def export_webm(
     crf: int = 24,
 ) -> Path:
     """Render and encode a VP9 WebM video (with optional transparent alpha channel)."""
-    ffmpeg = _require_ffmpeg()
     cfg = config or RenderConfig()
     use_alpha = cfg.transparent if transparent is None else transparent
     w = cfg.width if cfg.width % 2 == 0 else cfg.width + 1
     h = cfg.height if cfg.height % 2 == 0 else cfg.height + 1
     eff_cfg = replace(cfg, width=w, height=h, transparent=use_alpha)
 
-    final = Path(output)
+    final = _destination(ts, output)
+    ffmpeg = _require_ffmpeg()
     with staged_output(final) as out:
 
         pix_fmt = "yuva420p" if use_alpha else "yuv420p"

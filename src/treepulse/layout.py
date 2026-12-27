@@ -92,24 +92,24 @@ def _worst_aspect(row: list[float], short_side: float) -> float:
         return float("inf")
     s2 = s * s
     w2 = short_side * short_side
+    if s2 == 0 or w2 * r_min == 0:
+        return float("inf")
     return max((w2 * r_max) / s2, s2 / (w2 * r_min))
 
 
 def squarify(values: list[float], rect: Rect) -> list[Rect]:
     """Bruls-Huizing-van Wijk squarified treemap layout preserving input order."""
     n = len(values)
-    if n == 0 or rect.w <= 0 or rect.h <= 0:
-        return []
-
     indexed = [(i, max(0.0, float(v))) for i, v in enumerate(values)]
-    total = sum(v for _, v in indexed)
-    if total <= 0:
+    total = math.fsum(v for _, v in indexed)
+    if total <= 0 or rect.w <= 0 or rect.h <= 0:
+        # A category can be smaller than the inter-tile gap while it fades.
+        # Retain one empty rectangle per item so indices still match.
         return [Rect(rect.x, rect.y, 0.0, 0.0) for _ in range(n)]
 
     # Normalize values to match rectangle area
-    scale = (rect.w * rect.h) / total
     order = sorted(indexed, key=lambda pair: pair[1], reverse=True)
-    areas = [(i, v * scale) for i, v in order if v > 0]
+    areas = [(i, (v / total) * rect.area) for i, v in order if v > 0]
 
     result: list[Rect] = [Rect(rect.x, rect.y, 0.0, 0.0) for _ in range(n)]
     rx, ry, rw, rh = rect.x, rect.y, rect.w, rect.h
@@ -174,7 +174,7 @@ def compute_treemap_layout(
     if not valid_groups or bounds.w <= 0 or bounds.h <= 0:
         return []
 
-    total = sum(g.total for g in valid_groups)
+    total = math.fsum(g.total for g in valid_groups)
     group_rects = squarify([g.total for g in valid_groups], bounds)
     layouts: list[TreemapGroupLayout] = []
 
@@ -242,7 +242,7 @@ def compute_sunburst_layout(
 ) -> tuple[list[SunburstWedge], list[SunburstWedge]]:
     """Compute inner (category) and outer (leaf) radial wedge angles."""
     valid_groups = [g for g in snapshot.groups if g.total > 0]
-    total = sum(g.total for g in valid_groups)
+    total = math.fsum(g.total for g in valid_groups)
     if total <= 0:
         return ([], [])
 
@@ -306,53 +306,40 @@ def compute_sunburst_layout(
 
 def interpolate_snapshots(snap_a: Snapshot, snap_b: Snapshot, t: float) -> Snapshot:
     """Smoothly interpolate values and deltas between two snapshots."""
+    if not 0 <= t <= 1:
+        raise ValueError("Interpolation time must be between 0 and 1.")
+    if t == 0:
+        return snap_a
+    if t == 1:
+        return snap_b
     eased = ease_in_out_cubic(t)
-    period = snap_a.period if eased < 0.5 else snap_b.period
-
-    # Preserve union of categories in stable order
-    cat_order: list[str] = []
-    cat_colors: dict[str, str | None] = {}
-    items_a: dict[str, dict[str, LeafItem]] = {}
-    items_b: dict[str, dict[str, LeafItem]] = {}
-
-    for g in snap_a.groups:
-        if g.name not in cat_order:
-            cat_order.append(g.name)
-        cat_colors.setdefault(g.name, g.color)
-        items_a[g.name] = {it.id: it for it in g.items}
-
-    for g in snap_b.groups:
-        if g.name not in cat_order:
-            cat_order.append(g.name)
-        cat_colors.setdefault(g.name, g.color)
-        items_b[g.name] = {it.id: it for it in g.items}
-
+    nearest = snap_a if eased < 0.5 else snap_b
+    groups_a = {g.name: g for g in snap_a.groups}
+    groups_b = {g.name: g for g in snap_b.groups}
     merged_groups: list[CategoryGroup] = []
-    for cat in cat_order:
-        map_a = items_a.get(cat, {})
-        map_b = items_b.get(cat, {})
-        all_ids = list(dict.fromkeys(list(map_a.keys()) + list(map_b.keys())))
+    for cat in groups_a | groups_b:
+        group_a = groups_a.get(cat)
+        group_b = groups_b.get(cat)
+        group = (group_a or group_b) if eased < 0.5 else (group_b or group_a)
+        assert group is not None
+        map_a = {it.id: it for it in group_a.items} if group_a else {}
+        map_b = {it.id: it for it in group_b.items} if group_b else {}
+        all_ids = map_a | map_b
         merged_items: list[LeafItem] = []
         for item_id in all_ids:
             ia = map_a.get(item_id)
             ib = map_b.get(item_id)
-            ref = ia or ib
+            ref = (ia or ib) if eased < 0.5 else (ib or ia)
             assert ref is not None
             va = ia.value if ia else 0.0
             vb = ib.value if ib else 0.0
-            v = va + (vb - va) * eased
-            if v <= 1e-6:
+            v = (1.0 - eased) * va + eased * vb
+            if v == 0:
                 continue
-            da = ia.delta if ia else None
-            db = ib.delta if ib else None
-            if da is not None and db is not None:
-                delta: float | None = da + (db - da) * eased
-            elif da is not None:
-                delta = da * (1.0 - eased)
-            elif db is not None:
-                delta = db * eased
-            else:
-                delta = None
+            # A missing percentage is unknown. It must not become a measured zero.
+            delta = ref.delta
+            if ia and ib and ia.delta is not None and ib.delta is not None:
+                delta = (1.0 - eased) * ia.delta + eased * ib.delta
             merged_items.append(
                 LeafItem(
                     id=item_id,
@@ -366,15 +353,9 @@ def interpolate_snapshots(snap_a: Snapshot, snap_b: Snapshot, t: float) -> Snaps
                 )
             )
         if merged_items:
-            merged_groups.append(
-                CategoryGroup(name=cat, items=merged_items, color=cat_colors.get(cat))
-            )
+            merged_groups.append(CategoryGroup(name=cat, items=merged_items, color=group.color))
 
-    return Snapshot(
-        period=period,
-        groups=merged_groups,
-        note=snap_a.note if eased < 0.5 else snap_b.note,
-    )
+    return Snapshot(period=nearest.period, groups=merged_groups, note=nearest.note)
 
 
 def sample_timeseries(ts: TimeSeries, progress: float) -> tuple[Snapshot, float]:
@@ -382,10 +363,12 @@ def sample_timeseries(ts: TimeSeries, progress: float) -> tuple[Snapshot, float]
     snaps = ts.snapshots
     if not snaps:
         raise ValueError("TimeSeries has no snapshots.")
-    if len(snaps) == 1:
-        return (snaps[0], 0.0)
-    p = max(0.0, min(1.0, progress))
-    pos = p * (len(snaps) - 1)
-    idx = min(int(math.floor(pos)), len(snaps) - 2)
+    if not 0 <= progress <= 1:
+        raise ValueError("Progress must be between 0 and 1.")
+    pos = progress * (len(snaps) - 1)
+    nearest = round(pos)
+    if abs(pos - nearest) <= 2 * math.ulp(pos):
+        return snaps[nearest], float(nearest)
+    idx = math.floor(pos)
     local_t = pos - idx
     return (interpolate_snapshots(snaps[idx], snaps[idx + 1], local_t), pos)
